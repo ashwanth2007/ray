@@ -172,6 +172,57 @@ def log_monitor(make_log_monitor):
     return make_log_monitor()
 
 
+@pytest.mark.parametrize("content", [b"", b"already read\n"])
+def test_idle_log_of_dead_worker_is_archived(log_monitor, content):
+    """A dead worker's log with nothing new to read is moved to logs/old.
+
+    Such a file is never reopened, so _close_all_files never archives it.
+    """
+    os.makedirs(os.path.join(log_monitor.logs_dir, "old"))
+    path = os.path.join(log_monitor.logs_dir, "worker-01000000-1234.out")
+    with open(path, "wb") as f:
+        f.write(content)
+    log_monitor.update_log_filenames()
+    file_info = log_monitor.closed_file_infos[0]
+    file_info.size_when_last_opened = len(content)
+    file_info.file_position = len(content)
+    log_monitor.is_proc_alive_fn = lambda pid: pid != 1234
+
+    log_monitor.open_closed_files()
+
+    assert not os.path.exists(path)
+    archived = os.path.join(log_monitor.logs_dir, "old", "worker-01000000-1234.out")
+    assert os.path.exists(archived)
+    assert len(log_monitor.closed_file_infos) == 0
+    assert path not in log_monitor.log_filenames
+
+
+def test_idle_log_of_live_worker_is_kept(log_monitor):
+    os.makedirs(os.path.join(log_monitor.logs_dir, "old"))
+    path = os.path.join(log_monitor.logs_dir, "worker-01000000-1234.out")
+    open(path, "w").close()
+    log_monitor.update_log_filenames()
+
+    log_monitor.open_closed_files()
+
+    assert os.path.exists(path)
+    assert [info.filename for info in log_monitor.closed_file_infos] == [path]
+
+
+def test_unread_log_of_dead_worker_is_read_before_archiving(log_monitor):
+    os.makedirs(os.path.join(log_monitor.logs_dir, "old"))
+    path = os.path.join(log_monitor.logs_dir, "worker-01000000-1234.out")
+    with open(path, "w") as f:
+        f.write("last words\n")
+    log_monitor.update_log_filenames()
+    log_monitor.is_proc_alive_fn = lambda pid: False
+
+    log_monitor.open_closed_files()
+
+    assert os.path.exists(path)
+    assert [info.filename for info in log_monitor.open_file_infos] == [path]
+
+
 def _write_worker_log(monitor, line):
     with open(os.path.join(monitor.logs_dir, "worker-01000000-1234.out"), "a") as f:
         print(line, file=f)

@@ -367,6 +367,19 @@ class LogMonitor:
                 file_info.size_when_last_opened = file_size
                 file_info.file_handle = f
                 self.open_file_infos.append(file_info)
+            elif (
+                self._is_worker_dead(file_info)
+                # Re-check after the liveness check, so output the worker
+                # wrote just before exiting is still read on a later pass.
+                and _getsize_or_none(file_info.filename)
+                in (None, file_info.size_when_last_opened)
+            ):
+                # Nothing left to read and the worker has exited. Without
+                # this, a file that is never opened again (for example an
+                # empty .out/.err of a worker that printed nothing) is never
+                # archived by _close_all_files and stays in logs_dir forever.
+                self._archive_log_file(file_info)
+                self.log_filenames.discard(file_info.filename)
             else:
                 files_with_no_updates.append(file_info)
 
@@ -525,6 +538,14 @@ class LogMonitor:
             # for logs to avoid using too much CPU.
             elif not anything_published:
                 time.sleep(0.1)
+
+
+def _getsize_or_none(path: str) -> Optional[int]:
+    """Return the file size, or None if the file no longer exists."""
+    try:
+        return os.path.getsize(path)
+    except FileNotFoundError:
+        return None
 
 
 def is_proc_alive(pid):
