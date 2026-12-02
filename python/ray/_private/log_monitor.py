@@ -205,6 +205,39 @@ class LogMonitor:
 
         return is_autoscaler_v2()
 
+    def _is_worker_dead(self, file_info: LogFileInfo) -> bool:
+        """Whether the worker process that wrote this log file has exited.
+
+        Only applies to worker processes. For all other system components, we
+        always assume they are alive.
+        """
+        if (
+            file_info.worker_pid == "raylet"
+            or file_info.worker_pid == "gcs_server"
+            or file_info.worker_pid == "autoscaler"
+            or file_info.worker_pid == "runtime_env"
+            or file_info.worker_pid is None
+        ):
+            return False
+        assert not isinstance(file_info.worker_pid, str), (
+            "PID should be an int type. " f"Given PID: {file_info.worker_pid}."
+        )
+        return not self.is_proc_alive_fn(file_info.worker_pid)
+
+    def _archive_log_file(self, file_info: LogFileInfo) -> None:
+        """Move the log file out of the log directory so glob.glob will not be
+        slowed by it."""
+        target = os.path.join(
+            self.logs_dir, "old", os.path.basename(file_info.filename)
+        )
+        try:
+            shutil.move(file_info.filename, target)
+        except (IOError, OSError) as e:
+            if e.errno == errno.ENOENT:
+                logger.warning(f"Warning: The file {file_info.filename} was not found.")
+            else:
+                raise e
+
     def _close_all_files(self):
         """Close all open files (so that we can open more)."""
         while len(self.open_file_infos) > 0:
@@ -212,39 +245,9 @@ class LogMonitor:
             file_info.file_handle.close()
             file_info.file_handle = None
 
-            proc_alive = True
-            # Test if the worker process that generated the log file
-            # is still alive. Only applies to worker processes.
-            # For all other system components, we always assume they are alive.
-            if (
-                file_info.worker_pid != "raylet"
-                and file_info.worker_pid != "gcs_server"
-                and file_info.worker_pid != "autoscaler"
-                and file_info.worker_pid != "runtime_env"
-                and file_info.worker_pid is not None
-            ):
-                assert not isinstance(file_info.worker_pid, str), (
-                    "PID should be an int type. " f"Given PID: {file_info.worker_pid}."
-                )
-                proc_alive = self.is_proc_alive_fn(file_info.worker_pid)
-                if not proc_alive:
-                    # The process is not alive any more, so move the log file
-                    # out of the log directory so glob.glob will not be slowed
-                    # by it.
-                    target = os.path.join(
-                        self.logs_dir, "old", os.path.basename(file_info.filename)
-                    )
-                    try:
-                        shutil.move(file_info.filename, target)
-                    except (IOError, OSError) as e:
-                        if e.errno == errno.ENOENT:
-                            logger.warning(
-                                f"Warning: The file {file_info.filename} was not found."
-                            )
-                        else:
-                            raise e
-
-            if proc_alive:
+            if self._is_worker_dead(file_info):
+                self._archive_log_file(file_info)
+            else:
                 self.closed_file_infos.append(file_info)
 
         self.can_open_more_files = True
